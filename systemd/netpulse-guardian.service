@@ -1,0 +1,13 @@
+[Unit]
+Description=NetPulse Guardian — L2/L3 Fast Network Recovery
+After=NetworkManager.service
+Wants=NetworkManager.service netpulse-tuner.service
+
+[Service]
+ExecStart=/opt/netpulse/bin/netpulse-guardian
+Restart=always
+RestartSec=3
+Type=simple
+
+[Install]
+WantedBy=multi-user.target

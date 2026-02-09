@@ -1,0 +1,128 @@
+#!/bin/bash
+# NetPulse Recovery — Heavy-duty last-resort recovery (every 30s)
+# Handles catastrophic failures: driver reload, rfkill, full reset.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+source "$SCRIPT_DIR/lib/log.sh"
+
+load_config
+np_log_init "recovery"
+
+IFACE=$(np_get network interface "wlp2s0b1")
+CHECK_INTERVAL=$(np_get recovery check_interval 30)
+MAX_FAIL=$(np_get recovery max_fail 2)
+DNS_SERVERS=$(np_get network dns_servers "8.8.8.8,1.1.1.1")
+
+IFS=',' read -ra CHECK_HOSTS <<< "$(np_get recovery check_hosts "8.8.8.8,1.1.1.1,168.95.1.1")"
+IFS=',' read -ra SSID_LIST <<< "$(np_get wifi ssids "")"
+
+FAIL_COUNT=0
+
+is_online() {
+    for host in "${CHECK_HOSTS[@]}"; do
+        if ping -c 1 -W 3 "$host" >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+fix_dns() {
+    if ! timeout 2 nslookup google.com >/dev/null 2>&1; then
+        np_log "DNS broken — resetting"
+        local dns_conf=""
+        IFS=',' read -ra servers <<< "$DNS_SERVERS"
+        for s in "${servers[@]}"; do
+            dns_conf+="nameserver $s\n"
+        done
+        echo -e "$dns_conf" > /etc/resolv.conf
+    fi
+}
+
+reconnect_wifi() {
+    # Step 1: Simple reconnect
+    np_log "[Step 1] Reconnect current WiFi..."
+    nmcli device disconnect "$IFACE" 2>/dev/null
+    sleep 3
+    nmcli device connect "$IFACE" 2>/dev/null
+    sleep 10
+    is_online && { np_log "✓ Step 1 OK"; return 0; }
+
+    # Step 2: Restart NetworkManager
+    np_log "[Step 2] Restart NetworkManager..."
+    systemctl restart NetworkManager
+    sleep 15
+    is_online && { np_log "✓ Step 2 OK"; return 0; }
+
+    # Step 3: Try each saved SSID
+    for ssid in "${SSID_LIST[@]}"; do
+        np_log "[Step 3] Trying SSID: $ssid"
+        nmcli connection up "$ssid" 2>/dev/null
+        sleep 10
+        is_online && { np_log "✓ Step 3 OK ($ssid)"; return 0; }
+    done
+
+    # Step 4: Full wireless reset (rfkill)
+    np_log "[Step 4] Full wireless reset..."
+    ip link set "$IFACE" down 2>/dev/null
+    rfkill block wifi 2>/dev/null
+    sleep 5
+    rfkill unblock wifi 2>/dev/null
+    ip link set "$IFACE" up 2>/dev/null
+    sleep 5
+    systemctl restart NetworkManager
+    sleep 15
+
+    for ssid in "${SSID_LIST[@]}"; do
+        nmcli connection up "$ssid" 2>/dev/null
+        sleep 10
+        is_online && { np_log "✓ Step 4 OK ($ssid)"; return 0; }
+    done
+
+    # Step 5: Reload WiFi driver
+    np_log "[Step 5] Reload WiFi driver..."
+    local driver
+    driver=$(basename "$(readlink "/sys/class/net/$IFACE/device/driver")" 2>/dev/null)
+    if [ -n "$driver" ]; then
+        modprobe -r "$driver" 2>/dev/null
+        sleep 3
+        modprobe "$driver" 2>/dev/null
+        sleep 10
+        systemctl restart NetworkManager
+        sleep 15
+        for ssid in "${SSID_LIST[@]}"; do
+            nmcli connection up "$ssid" 2>/dev/null
+            sleep 10
+            is_online && { np_log "✓ Step 5 OK ($ssid)"; return 0; }
+        done
+    fi
+
+    np_log "✗ All recovery steps failed"
+    return 1
+}
+
+# === Main Loop ===
+
+np_log "===== NetPulse Recovery started ====="
+
+trap 'np_log "===== Recovery stopped ====="; exit 0' SIGTERM SIGINT
+
+while true; do
+    if is_online; then
+        FAIL_COUNT=0
+        fix_dns
+    else
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        np_log "Offline ($FAIL_COUNT/$MAX_FAIL)"
+
+        if [ "$FAIL_COUNT" -ge "$MAX_FAIL" ]; then
+            reconnect_wifi
+            FAIL_COUNT=0
+        fi
+    fi
+
+    sleep "$CHECK_INTERVAL"
+done

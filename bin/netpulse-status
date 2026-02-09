@@ -1,0 +1,60 @@
+#!/bin/bash
+# NetPulse Status — Quick health overview
+
+echo "🫀 NetPulse Status"
+echo "=================="
+echo ""
+
+# Services
+for svc in netpulse-guardian netpulse-watchdog netpulse-recovery netpulse-tuner; do
+    status=$(systemctl is-active "$svc" 2>/dev/null || echo "not installed")
+    case "$status" in
+        active)   icon="✅" ;;
+        inactive) icon="⏸️" ;;
+        *)        icon="❌" ;;
+    esac
+    printf "  %s %-22s %s\n" "$icon" "$svc" "$status"
+done
+
+echo ""
+
+# Network
+IFACE=$(grep -oP 'interface\s*=\s*\K\S+' /etc/netpulse/netpulse.conf 2>/dev/null || echo "wlp2s0b1")
+GATEWAY=$(grep -oP 'gateway\s*=\s*\K\S+' /etc/netpulse/netpulse.conf 2>/dev/null || echo "192.168.50.1")
+
+echo "Network:"
+SSID=$(nmcli -t -f active,ssid dev wifi | grep '^yes' | cut -d: -f2)
+SIGNAL=$(nmcli -t -f active,signal dev wifi | grep '^yes' | cut -d: -f2)
+echo "  WiFi: $SSID (${SIGNAL}%)"
+echo "  Interface: $IFACE"
+
+if arping -c 1 -w 1 -I "$IFACE" "$GATEWAY" >/dev/null 2>&1; then
+    echo "  Gateway: ✅ reachable"
+else
+    echo "  Gateway: ❌ unreachable"
+fi
+
+if ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+    echo "  Internet: ✅ online"
+else
+    echo "  Internet: ❌ offline"
+fi
+
+echo ""
+
+# Recent events
+echo "Recent events:"
+for log in /var/log/netpulse/*.log; do
+    [ -f "$log" ] || continue
+    component=$(basename "$log" .log)
+    last=$(tail -1 "$log" 2>/dev/null)
+    echo "  [$component] $last"
+done
+
+echo ""
+
+# Kernel tuning
+echo "Kernel tuning:"
+echo "  tcp_keepalive_time = $(cat /proc/sys/net/ipv4/tcp_keepalive_time)"
+echo "  tcp_keepalive_intvl = $(cat /proc/sys/net/ipv4/tcp_keepalive_intvl)"
+echo "  tcp_retries2 = $(cat /proc/sys/net/ipv4/tcp_retries2)"

@@ -1,0 +1,61 @@
+# NetPulse Configuration
+# Copy to /etc/netpulse/netpulse.conf and edit
+# chmod 600 /etc/netpulse/netpulse.conf
+
+[network]
+# WiFi interface name
+interface = wlp2s0b1
+# Default gateway IP
+gateway = 192.168.50.1
+# DNS servers (comma-separated)
+dns_servers = 8.8.8.8,1.1.1.1,168.95.1.1
+
+[wifi]
+# SSIDs to try, in priority order (comma-separated)
+# Passwords are managed by NetworkManager, NOT stored here
+ssids = MyNetwork5G,MyNetwork
+
+[guardian]
+# Fast L2/L3 check interval (seconds)
+check_interval = 3
+# ARP probe timeout (seconds)
+arp_timeout = 1
+# Preventive maintenance every N cycles
+maintenance_cycles = 100
+
+[watchdog]
+# Medium-speed check interval (seconds)
+check_interval = 15
+# Ping count per check
+ping_count = 2
+# Ping timeout (seconds)
+ping_timeout = 3
+
+[recovery]
+# Heavy recovery check interval (seconds)
+check_interval = 30
+# Failures before escalating
+max_fail = 2
+# External hosts to verify internet (comma-separated)
+check_hosts = 8.8.8.8,1.1.1.1,168.95.1.1
+
+[kernel]
+# TCP keepalive: start probing after N seconds of idle
+tcp_keepalive_time = 60
+# TCP keepalive: interval between probes
+tcp_keepalive_intvl = 10
+# TCP keepalive: probes before declaring dead
+tcp_keepalive_probes = 3
+# TCP retransmit attempts (lower = faster failover)
+tcp_retries2 = 5
+tcp_syn_retries = 2
+# WiFi RTS/CTS threshold (bytes, helps with weak signals)
+rts_threshold = 256
+# WiFi fragmentation threshold (bytes)
+frag_threshold = 512
+
+[logging]
+# Max log lines before rotation
+max_lines = 1000
+# Keep N lines after rotation
+keep_lines = 200

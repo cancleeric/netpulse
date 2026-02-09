@@ -1,0 +1,127 @@
+#!/bin/bash
+# NetPulse Guardian — L2/L3 fast detection & recovery (every 3s)
+# The first line of defense. Catches and fixes most blips before TCP notices.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+source "$SCRIPT_DIR/lib/log.sh"
+
+load_config
+np_log_init "guardian"
+
+IFACE=$(np_get network interface "wlp2s0b1")
+GATEWAY=$(np_get network gateway "192.168.50.1")
+CHECK_INTERVAL=$(np_get guardian check_interval 3)
+ARP_TIMEOUT=$(np_get guardian arp_timeout 1)
+MAINT_CYCLES=$(np_get guardian maintenance_cycles 100)
+DNS_SERVERS=$(np_get network dns_servers "8.8.8.8,1.1.1.1")
+
+# --- Detection ---
+
+check_l2() {
+    iw dev "$IFACE" link 2>/dev/null | grep -q "Connected"
+}
+
+check_arp() {
+    arping -c 1 -w "$ARP_TIMEOUT" -I "$IFACE" "$GATEWAY" >/dev/null 2>&1
+}
+
+# --- Recovery ---
+
+fast_reconnect() {
+    np_log "FAST: attempting quick recovery..."
+
+    # Method 1: DHCP renew (fastest, keeps association)
+    dhclient -r "$IFACE" 2>/dev/null
+    dhclient "$IFACE" 2>/dev/null
+    sleep 1
+    if check_arp; then
+        np_log "FAST: DHCP renew succeeded"
+        return 0
+    fi
+
+    # Method 2: nmcli reconnect
+    local current
+    current=$(nmcli -t -f NAME con show --active 2>/dev/null | head -1)
+    if [ -n "$current" ]; then
+        nmcli con up "$current" 2>/dev/null
+        sleep 2
+        if check_arp; then
+            np_log "FAST: nmcli reconnect succeeded"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+# --- Preventive Maintenance ---
+
+preventive_maintenance() {
+    # Flush stale ARP entries
+    ip neigh flush dev "$IFACE" 2>/dev/null
+
+    # Ensure default route exists
+    if ! ip route | grep -q "default.*$IFACE"; then
+        ip route add default via "$GATEWAY" dev "$IFACE" 2>/dev/null
+        np_log "MAINT: restored default route"
+    fi
+
+    # DNS health check
+    if ! timeout 2 nslookup google.com >/dev/null 2>&1; then
+        local dns_conf=""
+        IFS=',' read -ra servers <<< "$DNS_SERVERS"
+        for s in "${servers[@]}"; do
+            dns_conf+="nameserver $s\n"
+        done
+        echo -e "$dns_conf" > /etc/resolv.conf
+        np_log "MAINT: DNS reset"
+    fi
+}
+
+# === Main Loop ===
+
+np_log "===== NetPulse Guardian started ====="
+np_log "Interface=$IFACE Gateway=$GATEWAY Interval=${CHECK_INTERVAL}s"
+
+FAIL_STREAK=0
+CYCLE=0
+
+trap 'np_log "===== Guardian stopped ====="; exit 0' SIGTERM SIGINT
+
+while true; do
+    CYCLE=$((CYCLE + 1))
+
+    # L2 check
+    if ! check_l2; then
+        FAIL_STREAK=$((FAIL_STREAK + 1))
+        np_log "L2 DOWN ($FAIL_STREAK) — waiting for watchdog"
+        sleep 2
+        continue
+    fi
+
+    # L3 check (ARP)
+    if check_arp; then
+        if [ $FAIL_STREAK -gt 0 ]; then
+            np_log "RECOVERED after $FAIL_STREAK failures"
+        fi
+        FAIL_STREAK=0
+    else
+        FAIL_STREAK=$((FAIL_STREAK + 1))
+
+        if [ $FAIL_STREAK -le 2 ]; then
+            np_log "ARP FAIL ($FAIL_STREAK) — fast fix"
+            fast_reconnect || true
+        fi
+        # Beyond 2: let watchdog/recovery handle it
+    fi
+
+    # Periodic maintenance
+    if [ $((CYCLE % MAINT_CYCLES)) -eq 0 ]; then
+        preventive_maintenance
+    fi
+
+    sleep "$CHECK_INTERVAL"
+done

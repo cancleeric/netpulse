@@ -1,0 +1,13 @@
+[Unit]
+Description=NetPulse Recovery — Heavy-duty Network Recovery
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/opt/netpulse/bin/netpulse-recovery
+Restart=always
+RestartSec=10
+Type=simple
+
+[Install]
+WantedBy=multi-user.target

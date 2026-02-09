@@ -1,0 +1,12 @@
+[Unit]
+Description=NetPulse Tuner — Kernel & WiFi Optimization (oneshot)
+After=NetworkManager.service
+Before=netpulse-guardian.service
+
+[Service]
+ExecStart=/opt/netpulse/bin/netpulse-tuner
+Type=oneshot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

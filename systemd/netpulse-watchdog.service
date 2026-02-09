@@ -1,0 +1,13 @@
+[Unit]
+Description=NetPulse Watchdog — Mid-level WiFi Recovery
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/opt/netpulse/bin/netpulse-watchdog
+Restart=always
+RestartSec=5
+Type=simple
+
+[Install]
+WantedBy=multi-user.target

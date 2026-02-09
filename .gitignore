@@ -1,0 +1,5 @@
+*.log
+*.conf
+!conf/*.conf.example
+*.swp
+*.bak

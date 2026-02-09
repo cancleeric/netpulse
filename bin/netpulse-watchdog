@@ -1,0 +1,91 @@
+#!/bin/bash
+# NetPulse Watchdog — Mid-level WiFi recovery (every 15s)
+# Handles persistent disconnects that guardian can't fix.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+source "$SCRIPT_DIR/lib/log.sh"
+
+load_config
+np_log_init "watchdog"
+
+IFACE=$(np_get network interface "wlp2s0b1")
+GATEWAY=$(np_get network gateway "192.168.50.1")
+CHECK_INTERVAL=$(np_get watchdog check_interval 15)
+PING_COUNT=$(np_get watchdog ping_count 2)
+PING_TIMEOUT=$(np_get watchdog ping_timeout 3)
+
+IFS=',' read -ra SSID_LIST <<< "$(np_get wifi ssids "")"
+
+FAIL_COUNT=0
+
+check_net() {
+    ping -c "$PING_COUNT" -W "$PING_TIMEOUT" "$GATEWAY" > /dev/null 2>&1
+}
+
+reconnect() {
+    local ssid=$1
+    np_log "Trying SSID: $ssid"
+    nmcli con up "$ssid" 2>&1 | while IFS= read -r line; do np_log "  $line"; done
+    sleep 5
+    if check_net; then
+        np_log "Connected to $ssid"
+        return 0
+    fi
+    return 1
+}
+
+# === Main Loop ===
+
+np_log "===== NetPulse Watchdog started ====="
+
+trap 'np_log "===== Watchdog stopped ====="; exit 0' SIGTERM SIGINT
+
+while true; do
+    if check_net; then
+        if [ $FAIL_COUNT -gt 0 ]; then
+            np_log "Network restored (after $FAIL_COUNT failures)"
+        fi
+        FAIL_COUNT=0
+        sleep "$CHECK_INTERVAL"
+        continue
+    fi
+
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    np_log "Ping failed ($FAIL_COUNT)"
+
+    # First 2 failures: reconnect current SSID
+    if [ $FAIL_COUNT -le 2 ]; then
+        local current
+        current=$(nmcli -t -f NAME con show --active 2>/dev/null | head -1)
+        if [ -n "$current" ]; then
+            reconnect "$current" && continue
+        fi
+    fi
+
+    # 3+ failures: rotate through SSIDs
+    if [ $FAIL_COUNT -ge 3 ]; then
+        np_log "Multiple failures — rotating SSIDs"
+
+        # Toggle WiFi radio
+        nmcli radio wifi off
+        sleep 2
+        nmcli radio wifi on
+        sleep 5
+
+        for ssid in "${SSID_LIST[@]}"; do
+            reconnect "$ssid" && { FAIL_COUNT=0; break; }
+        done
+    fi
+
+    # 10+ failures: restart NetworkManager
+    if [ $FAIL_COUNT -ge 10 ] && [ $((FAIL_COUNT % 10)) -eq 0 ]; then
+        np_log "Persistent failure ($FAIL_COUNT) — restarting NetworkManager"
+        systemctl restart NetworkManager
+        sleep 10
+    fi
+
+    sleep 10
+done

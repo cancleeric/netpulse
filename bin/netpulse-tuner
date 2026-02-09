@@ -1,0 +1,54 @@
+#!/bin/bash
+# NetPulse Tuner — Apply kernel & WiFi optimizations on boot
+# Run once at startup to tune the system for network resilience.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$SCRIPT_DIR/lib/config.sh"
+source "$SCRIPT_DIR/lib/log.sh"
+
+load_config
+np_log_init "tuner"
+
+IFACE=$(np_get network interface "wlp2s0b1")
+
+np_log "===== NetPulse Tuner starting ====="
+
+# --- TCP Tuning ---
+np_log "Applying TCP settings..."
+
+sysctl -w net.ipv4.tcp_keepalive_time="$(np_get kernel tcp_keepalive_time 60)" >/dev/null
+sysctl -w net.ipv4.tcp_keepalive_intvl="$(np_get kernel tcp_keepalive_intvl 10)" >/dev/null
+sysctl -w net.ipv4.tcp_keepalive_probes="$(np_get kernel tcp_keepalive_probes 3)" >/dev/null
+sysctl -w net.ipv4.tcp_retries2="$(np_get kernel tcp_retries2 5)" >/dev/null
+sysctl -w net.ipv4.tcp_syn_retries="$(np_get kernel tcp_syn_retries 2)" >/dev/null
+sysctl -w net.ipv4.tcp_orphan_retries=2 >/dev/null
+
+# Faster ARP
+sysctl -w net.ipv4.neigh.default.gc_stale_time=30 >/dev/null
+sysctl -w net.ipv4.neigh.default.base_reachable_time_ms=15000 >/dev/null
+
+# Bigger buffers
+sysctl -w net.core.rmem_max=4194304 >/dev/null
+sysctl -w net.core.wmem_max=4194304 >/dev/null
+
+np_log "TCP tuning applied"
+
+# --- WiFi Tuning ---
+np_log "Applying WiFi settings..."
+
+# Disable power save
+iw dev "$IFACE" set power_save off 2>/dev/null && np_log "Power save: OFF" || true
+
+# RTS threshold (helps weak signals)
+RTS=$(np_get kernel rts_threshold 256)
+FRAG=$(np_get kernel frag_threshold 512)
+
+PHY=$(iw dev "$IFACE" info 2>/dev/null | grep wiphy | awk '{print "phy"$2}')
+if [ -n "$PHY" ]; then
+    iw "$PHY" set rts "$RTS" 2>/dev/null && np_log "RTS threshold: $RTS" || true
+    iw "$PHY" set frag "$FRAG" 2>/dev/null && np_log "Frag threshold: $FRAG" || true
+fi
+
+np_log "===== Tuner complete ====="
